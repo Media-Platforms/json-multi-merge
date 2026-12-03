@@ -111,6 +111,273 @@ def test_non_string_key_raises_type_error():
         merge({1: "a"})
 
 
+LETTERS = ["a", "b", "c", "d", "e"]
+
+
+def apply(array, ops):
+    return merge({"k": array}, {"k": ops})["k"]
+
+
+def test_object_into_array_ticket_example():
+    config = {
+        "data": {"rating": 3},
+        "debug": {"level": 1},
+        "plugins": ["basic", "medium", "advanced", "legend", {"custom": 123}, "extra"],
+        "temp_data": {"key": "value"},
+    }
+    update = {
+        "data": {"source": "user"},
+        "debug!": {"format": "verbose"},
+        "plugins": {
+            "1--": None,
+            2: "pro",
+            8: "watcher",
+            "3^": "expert",
+            4: {"name": "plug1"},
+            "4/": None,
+            "-^^": ["supergenius", "deity"],
+        },
+        "temp_data--": None,
+    }
+    assert merge(config, update) == {
+        "data": {"rating": 3, "source": "user"},
+        "debug": {"format": "verbose"},
+        "plugins": [
+            "basic",
+            "pro",
+            "expert",
+            "legend",
+            {"custom": 123, "name": "plug1"},
+            "supergenius",
+            "deity",
+        ],
+    }
+
+
+def test_array_replace_item():
+    assert apply(LETTERS, {1: "B"}) == ["a", "B", "c", "d", "e"]
+
+
+def test_array_replace_merges_dict_into_dict_item():
+    assert apply([{"x": 1, "y": {"z": 1}}], {0: {"y": {"w": 2}, "x--": None}}) == [
+        {"y": {"z": 1, "w": 2}}
+    ]
+
+
+def test_array_replace_applies_ops_to_nested_array_item():
+    assert apply([["a", "b", "c"], "x"], {0: {1: "B", "0--": None, "-^": "d"}}) == [
+        ["B", "c", "d"],
+        "x",
+    ]
+
+
+def test_array_replace_list_into_list_item_replaces():
+    assert apply([[1, 2], "x"], {0: [3]}) == [[3], "x"]
+
+
+def test_array_replace_non_mergeable_item_replaces():
+    assert apply(["a", {"x": 1}, ["l"]], {0: {"y": 1, "z--": 2}, 1: "s", 2: 5}) == [
+        {"y": 1},
+        "s",
+        5,
+    ]
+
+
+def test_array_insert_before():
+    assert apply(LETTERS, {"2^": "X"}) == ["a", "b", "X", "c", "d", "e"]
+
+
+def test_array_insert_list_as_single_item():
+    assert apply(["a", "b"], {"1^": [1, 2]}) == ["a", [1, 2], "b"]
+
+
+def test_array_insert_each():
+    assert apply(["a", "b"], {"1^^": [1, 2]}) == ["a", 1, 2, "b"]
+
+
+@pytest.mark.parametrize("key", ["1^^", "-^^", "99^^"])
+@pytest.mark.parametrize("value", ["x", 1, None, {"a": 1}])
+def test_array_insert_each_requires_list(key, value):
+    with pytest.raises(ValueError, match="must be a list"):
+        apply(LETTERS, {key: value})
+
+
+def test_array_delete_ignores_value():
+    assert apply(LETTERS, {"1--": {"any": "thing"}}) == ["a", "c", "d", "e"]
+
+
+def test_array_truncate_ignores_value():
+    assert apply(LETTERS, {"1/": ["any"]}) == ["a", "b"]
+
+
+def test_array_append_one():
+    assert apply(["a"], {"-^": [1, 2]}) == ["a", [1, 2]]
+
+
+def test_array_append_each():
+    assert apply(["a"], {"-^^": [1, 2]}) == ["a", 1, 2]
+
+
+def test_array_appends_unaffected_by_truncate_and_delete():
+    assert apply(LETTERS, {"-^": "Y", "0/": None, "0--": None, "-^^": ["Z"]}) == ["Y", "Z"]
+
+
+def test_array_append_to_empty_array():
+    assert apply([], {"-^": 1, 0: "ignored"}) == [1]
+
+
+def test_array_appends_keep_key_order():
+    assert apply([], {"-^^": [1, 2], "-^": 3}) == [1, 2, 3]
+    assert apply([], {"-^": 3, "-^^": [1, 2]}) == [3, 1, 2]
+
+
+def test_array_int_and_string_keys_are_equivalent():
+    assert apply(LETTERS, {1: "B"}) == apply(LETTERS, {"1": "B"})
+    assert apply(LETTERS, {0: "A", "1": "B"}) == ["A", "B", "c", "d", "e"]
+
+
+@pytest.mark.parametrize("ops", [{2: "x", "2": "y"}, {"0": "x", 0: "y"}])
+def test_array_int_and_string_key_for_same_index_raise(ops):
+    with pytest.raises(ValueError, match="both int key"):
+        apply(LETTERS, ops)
+
+
+def test_array_index_zero_is_valid():
+    assert apply(LETTERS, {0: "A"}) == ["A", "b", "c", "d", "e"]
+
+
+def test_array_indices_refer_to_original_array():
+    assert apply(LETTERS, {"0--": None, 1: "B", "1^": "X", 3: "D"}) == ["X", "B", "c", "D", "e"]
+
+
+def test_array_variadic_indices_refer_to_previous_step():
+    assert merge({"k": ["a", "b", "c"]}, {"k": {"0--": None}}, {"k": {0: "B"}}) == {
+        "k": ["B", "c"]
+    }
+
+
+def test_array_out_of_bounds_ignored():
+    ops = {
+        2: "x",
+        "2^": "x",
+        "2^^": ["x"],
+        "2--": None,
+        "2/": None,
+        99: "x",
+        2**70: "x",
+        "99999999999999999999999999": "x",
+    }
+    assert apply(["a", "b"], ops) == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        -1, "-1", "-0", "-1^", "01", "00", "007^", " 2", "2 ", "\t2", "3x", "2^^^", "2-",
+        "2---", "2//", "2!", "+2", "2.0", "1e3", "\uff12", "foo", "", "-", "--", "-/", "---",
+        "-^^^", "-x", "^", "^^", "/",
+    ],
+)
+def test_array_malformed_keys_raise(key):
+    with pytest.raises(ValueError, match="Invalid array index key"):
+        apply(LETTERS, {key: 1})
+
+
+def test_array_nested_malformed_key_raises():
+    with pytest.raises(ValueError, match="Invalid array index key"):
+        merge({"a": {"b": [[1]]}}, {"a": {"b": {0: {"x": 1}}}})
+
+
+def test_array_ops_after_truncation_ignored():
+    ops = {"1/": None, 0: "A", "1^": "X", 2: "C", "3^": "Y", "4--": None}
+    assert apply(LETTERS, ops) == ["A", "X", "b"]
+
+
+def test_array_smallest_truncation_wins():
+    assert apply(LETTERS, {"3/": None, "1/": None, "2/": None}) == ["a", "b"]
+
+
+def test_array_insert_before_deleted_item():
+    assert apply(LETTERS, {"1--": None, "1^": "X", "1^^": ["Y", "Z"]}) == [
+        "a", "X", "Y", "Z", "c", "d", "e",
+    ]
+
+
+def test_array_delete_wins_over_replace():
+    assert apply(LETTERS, {1: "B", "1--": None}) == ["a", "c", "d", "e"]
+    assert apply(LETTERS, {"1--": None, 1: "B"}) == ["a", "c", "d", "e"]
+
+
+def test_array_truncate_with_replace_on_same_index():
+    assert apply(LETTERS, {2: "C", "2/": None}) == ["a", "b", "C"]
+
+
+def test_array_truncate_with_delete_on_same_index():
+    assert apply(LETTERS, {"2/": None, "2--": None}) == ["a", "b"]
+
+
+def test_array_truncate_with_insert_on_same_index():
+    assert apply(LETTERS, {"2/": None, "2^": "X"}) == ["a", "b", "X", "c"]
+
+
+def test_array_inserts_at_one_index_keep_key_order():
+    assert apply(["a", "b"], {"1^^": ["Y", "Z"], "1^": "X"}) == ["a", "Y", "Z", "X", "b"]
+    assert apply(["a", "b"], {"1^": "X", "1^^": ["Y", "Z"]}) == ["a", "X", "Y", "Z", "b"]
+
+
+def test_array_empty_object_leaves_array_unchanged():
+    assert apply(LETTERS, {}) == LETTERS
+
+
+def test_array_inserted_object_modifiers_applied():
+    assert apply(["a"], {"0^": {"x!": 1, "y--": 2}, "-^": {"z": 3}}) == [{"x": 1}, "a", {"z": 3}]
+
+
+def test_replace_modifier_replaces_array_with_object():
+    assert merge({"plugins": ["a", "b"]}, {"plugins!": {"0": "x", "1--": None}}) == {
+        "plugins": {"0": "x"}
+    }
+
+
+def test_omit_modifier_removes_array():
+    assert merge({"plugins": ["a"], "k": 1}, {"plugins--": {0: "x"}}) == {"k": 1}
+
+
+def test_history_key_object_still_replaces_array():
+    assert merge({"logs-history": [1, 2]}, {"logs-history": {"0": 9}}) == {
+        "logs-history": {"0": 9}
+    }
+
+
+def test_index_like_keys_into_object_are_object_keys():
+    assert merge({"k": {"1": "a", "2": "b"}}, {"k": {"1--": None, "-^": "c"}}) == {
+        "k": {"2": "b", "-^": "c"}
+    }
+
+
+def test_nested_int_keys_become_strings():
+    assert merge({"k": {}}, {"k": {1: "a"}}) == {"k": {"1": "a"}}
+
+
+@pytest.mark.parametrize("key", [True, 1.5])
+def test_nested_non_str_non_int_key_raises_type_error(key):
+    with pytest.raises(TypeError):
+        merge({"k": [1]}, {"k": {key: "a"}})
+
+
+def test_key_order_follows_inputs():
+    result = merge({"z": 1, "a": 2, "m": 3}, {"a--": None, "b": 4, "z": 5})
+    assert list(result) == ["z", "m", "b"]
+
+
+def test_array_inputs_are_not_mutated():
+    a = {"k": ["a", {"x": 1}]}
+    b = {"k": {"0--": None, 1: {"y": 2}, "-^": "z"}}
+    merge(a, b)
+    assert a == {"k": ["a", {"x": 1}]}
+    assert b == {"k": {"0--": None, 1: {"y": 2}, "-^": "z"}}
+
+
 def _marked_dicts(marker):
     # Each dict holds a list so the garbage collector keeps tracking it.
     return [
@@ -141,3 +408,25 @@ def test_merge_does_not_hold_input_references(arg_count):
         merge(*inputs)
 
     assert [sys.getrefcount(obj) for obj in inputs] == refcounts_before
+
+
+@pytest.mark.parametrize(
+    "ops",
+    [{0: {"n": [1]}, "1^": {"n": [2]}, "-^^": [{"n": [3]}]}, {0: "x", "bad": 1}],
+    ids=["array-ops", "value-error"],
+)
+def test_array_ops_do_not_leak(ops):
+    marker = [f"leak-check-{len(ops)}"]
+    base = {"k": [{"leak_marker": marker}, {"leak_marker": marker}]}
+    refcounts_before = [sys.getrefcount(base), sys.getrefcount(ops)]
+
+    gc.collect()
+    for _ in range(LEAK_ITERATIONS):
+        try:
+            merge(base, {"k": ops})
+        except ValueError:
+            pass
+    gc.collect()
+
+    assert len(_marked_dicts(marker)) == 2
+    assert [sys.getrefcount(base), sys.getrefcount(ops)] == refcounts_before
