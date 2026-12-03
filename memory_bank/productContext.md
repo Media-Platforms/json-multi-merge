@@ -11,7 +11,8 @@ so that a child level can remove or replace inherited values without schema chan
 
 1. **Fast deep merges** of large, nested config documents
 2. **Override semantics** in the data itself: remove a key (`--`), replace instead of merge
-   (`!`), append to history lists (`-history`)
+   (`!`), append to history lists (`-history`), and edit inherited arrays by index by merging
+   an object into them (0.4.0+)
 3. **One shared implementation** of those rules for json-merge-tree and services that call
    `merge()` directly (for example config-ds partial schema PATCHes)
 
