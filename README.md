@@ -3,15 +3,23 @@
 A high-performance JSON merging library powered by Rust, featuring advanced merge rules and key
 modifiers.
 
+> **Breaking change in 0.4.0:** when the existing value under a plain key is an array and the
+> new value is an object, the object's keys now edit the array by index (see
+> [Merging an Object into an Array](#merging-an-object-into-an-array)). Before 0.4.0 the object
+> replaced the array. Use `key!` to keep replacing the array with the object. Output dicts also
+> now keep input key order instead of being sorted. See [CHANGELOG.md](CHANGELOG.md).
+
 ## Features
 
 - **Recursive Object Merging**: Deep merge nested JSON objects
 - **Array Replacement**: Second object's arrays take precedence
+- **Index-Keyed Array Edits**: An object merged into an array replaces, merges, inserts, deletes,
+  truncates and appends items by index
 - **Key Modifiers**:
   - `key!` - Replace value instead of merging
   - `key--` - Remove this key from the result
   - `key-history` - Append list value instead of replacing
-- **Type Conflict Resolution**: Last object's type wins
+- **Type Conflict Resolution**: Last object's type wins, except an object merged into an array
 - **Null Handling**: Treat null as a regular value
 - **High Performance**: Rust backend for efficient deep merges
 
@@ -25,6 +33,8 @@ Requires Python 3.9 or newer. Wheels use the stable ABI (`abi3`) and are tested 
 through 3.14.
 
 ## Development
+
+Building needs Rust 1.85 or newer (required by PyO3 0.30).
 
 ```bash
 pip install "maturin>=1.9,<2.0" pytest
@@ -122,6 +132,104 @@ result = merge(base, update)
 # {"tags": ["new"], "items": [3, 4]}
 ```
 
+### Merging an Object into an Array
+
+When the existing value under a plain key (one without a modifier) is an array and the new value
+is an object, the object's keys are zero-based indices that edit the array. The suffix on each
+key selects the operation:
+
+| Key | Operation |
+| --- | --- |
+| `index` | Replace that item. If the item and the value are both mergeable, merge the value into the item instead. |
+| `"index^"` | Insert the value before that item. A list value is inserted as a single item. |
+| `"index^^"` | Insert each element of the value, which must be a list, before that item. |
+| `"index--"` | Delete that item. The value is ignored. |
+| `"index/"` | Truncate the array immediately after that item. The value is ignored. |
+| `"-^"`, `"-^^"` | Append the value (`-^`) or each element of a list value (`-^^`) to the end of the *resulting* array. Truncation and deletions never affect appends. |
+
+```python
+config = {
+    "data": {"rating": 3},
+    "debug": {"level": 1},
+    "plugins": ["basic", "medium", "advanced", "legend", {"custom": 123}, "extra"],
+    "temp_data": {"key": "value"}
+}
+
+update = {
+    "data": {"source": "user"},
+    "debug!": {"format": "verbose"},
+    "plugins": {
+        "1--": None,
+        2: "pro",
+        8: "watcher",
+        "3^": "expert",
+        4: {"name": "plug1"},
+        "4/": None,
+        "-^^": ["supergenius", "deity"]
+    },
+    "temp_data--": None
+}
+
+result = merge(config, update)
+# {
+#     "data": {"rating": 3, "source": "user"},
+#     "debug": {"format": "verbose"},
+#     "plugins": [
+#         "basic",
+#         "pro",
+#         "expert",
+#         "legend",
+#         {"custom": 123, "name": "plug1"},
+#         "supergenius",
+#         "deity"
+#     ]
+# }
+```
+
+In `plugins`, item 1 (`"medium"`) was deleted, item 2 (`"advanced"`) was replaced with `"pro"`,
+`"expert"` was inserted before item 3 (`"legend"`), the object in item 4 was merged with
+`{"name": "plug1"}`, the array was truncated after item 4 (dropping `"extra"`), and
+`"supergenius"` and `"deity"` were appended. `"watcher"` was ignored because index 8 is out of
+bounds for the original indices 0 to 5.
+
+**Keys and indexing**
+
+- An index can be an int key (from a Python dict) or a decimal string. `2` and `"2"` are the same
+  index, and a dict that has both raises `ValueError`.
+- Indices always refer to the array as it was before this merge step. With
+  `merge(a, b, c)`, `c`'s indices refer to the array as `b` left it, not to `a`'s original.
+- Valid indices are `0` to `len - 1`. Out-of-bounds keys, including `"len^"`, are silently
+  ignored; use `"-^"` to append.
+- A malformed key raises `ValueError`: negative numbers, leading zeros (other than `"0"`),
+  whitespace, unknown suffixes such as `"3x"`, non-numeric keys such as `"foo"`, and `-` with
+  any suffix other than `^` or `^^`. A non-list value for `^^` also raises `ValueError`.
+
+**Interactions**
+
+- Operations at or before the truncation point apply. Replacing, merging or inserting before an
+  index after it is ignored. With several `/` keys, the smallest index wins.
+- Inserting before a deleted item still works: the inserted values take its place.
+- If one index has both a bare key and `--`, delete wins.
+- `/` combines with a bare key, `--` or an insert on the same index. For example, `2` plus
+  `"2/"` replaces item 2 and then truncates after it.
+- Several inserts at one index (`^` and `^^`) appear in the object's key order. Appends also
+  follow key order.
+
+**Mergeable types**
+
+- A dict merged into a dict item merges recursively under the usual rules.
+- An object merged into an item that is itself an array applies these rules recursively.
+- Anything else replaces the item, including a list into a list.
+- Inserted and replacing objects have their own key modifiers applied, as with `key!`. List
+  values are inserted as given.
+
+**Other modifiers are unchanged**
+
+- `"key!": {...}` still replaces the array with the object.
+- `key--` still removes the key.
+- `key-history` keeps its behavior; these rules apply only to plain keys.
+- Index-like keys merged into an object (not an array) are ordinary object keys.
+
 ### Key Modifiers
 **Replace (!) and Omit (--)**
 ```python
@@ -181,14 +289,22 @@ result = merge(base, update)
 
 ## API Reference
 
-### `merge(base: dict, update: dict) -> dict`
-Merges two JSON objects according to the rules:
+### `merge(*objs: dict) -> dict`
+Merges any number of JSON objects, left to right, according to the rules:
 1. Objects are merged recursively
-2. Arrays are replaced
+2. Arrays are replaced, except that an object merged into an array edits it by index
+   (see [Merging an Object into an Array](#merging-an-object-into-an-array))
 3. Key modifiers change merge behavior:
    - `key!`: Replace value completely
    - `key--`: Remove key from result
-4. Last object's value type wins in conflicts
+   - `key-history`: Append a list to an existing list
+4. Last object's value type wins in other conflicts
+5. Output dicts keep input key order: existing keys first, then new keys in the order given
+
+Raises `TypeError` if an argument is not a dict, a value has an unsupported type, or a key is
+not a `str`. Nested dicts may also use `int` keys, which are converted to decimal strings (as in
+`json.dumps`) so that they can address array items. Raises `ValueError` for a malformed array
+index key, a non-list `^^` value, or a dict that has both an int key and its decimal string.
 
 ## Performance
 
