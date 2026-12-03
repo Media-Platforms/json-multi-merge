@@ -13,7 +13,8 @@ per-call cost and memory behaviour matter.
 ## Primary API
 
 - **`merge(*objs: dict) -> dict`**: merge dicts left to right. With no arguments it returns `{}`.
-  It raises `TypeError` if any argument is not a dict or holds an unsupported value type.
+  It raises `TypeError` if any argument is not a dict or holds an unsupported value type, and
+  `ValueError` for malformed object-into-array index keys.
 
 ## Repository layout
 
@@ -21,6 +22,7 @@ per-call cost and memory behaviour matter.
 | --- | --- |
 | `src/lib.rs` | Python bindings (`merge`, `py_object_to_json`, `json_to_py_object`), merge logic (`merge_json_objects`, `process_key`), and Rust unit tests |
 | `tests/test_merge.py` | pytest behaviour tests and leak regression tests |
+| `CHANGELOG.md` | Release notes; add an entry with every version bump |
 | `Cargo.toml` | Crate metadata, PyO3 version and abi3 floor |
 | `pyproject.toml` | Python package metadata, maturin build backend |
 | `.github/workflows/test.yaml` | PR and `main` CI |
