@@ -906,6 +906,12 @@ mod tests {
         assert_eq!(keys, ["z", "m", "b"]);
     }
 
+    #[test]
+    fn test_keys_in_one_object_apply_in_order() {
+        assert_eq!(merge_ok(&json!({"x": 0}), &json!({"x--": null, "x": 1})), json!({"x": 1}));
+        assert_eq!(merge_ok(&json!({"x": 0}), &json!({"x": 1, "x--": null})), json!({}));
+    }
+
     fn with_py<R>(f: impl for<'py> FnOnce(Python<'py>) -> R) -> R {
         Python::initialize();
         Python::attach(f)

@@ -370,6 +370,11 @@ def test_key_order_follows_inputs():
     assert list(result) == ["z", "m", "b"]
 
 
+def test_keys_in_one_object_apply_in_order():
+    assert merge({"x": 0}, {"x--": None, "x": 1}) == {"x": 1}
+    assert merge({"x": 0}, {"x": 1, "x--": None}) == {}
+
+
 def test_array_inputs_are_not_mutated():
     a = {"k": ["a", {"x": 1}]}
     b = {"k": {"0--": None, 1: {"y": 2}, "-^": "z"}}
