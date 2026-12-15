@@ -4,17 +4,17 @@ A high-performance JSON merging library powered by Rust, featuring advanced merg
 modifiers.
 
 > **Breaking change in 0.4.0:** when the existing value under a plain key is an array and the
-> new value is an object, the object's keys now edit the array by index (see
-> [Merging an Object into an Array](#merging-an-object-into-an-array)). Before 0.4.0 the object
-> replaced the array. Use `key!` to keep replacing the array with the object. Output dicts also
+> new value is an object, the object's keys now edit the array, picking items by index or by
+> slug (see [Merging an Object into an Array](#merging-an-object-into-an-array)). Before 0.4.0
+> the object replaced the array. Use `key!` to keep replacing the array with the object. Output dicts also
 > now keep input key order instead of being sorted. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
 
 - **Recursive Object Merging**: Deep merge nested JSON objects
 - **Array Replacement**: Second object's arrays take precedence
-- **Index-Keyed Array Edits**: An object merged into an array replaces, merges, inserts, deletes,
-  truncates and appends items by index
+- **Array Edits by Index or Slug**: An object merged into an array replaces, merges, inserts,
+  deletes, truncates and appends items, picked by index or by matching string value
 - **Key Modifiers**:
   - `key!` - Replace value instead of merging
   - `key--` - Remove this key from the result
@@ -135,16 +135,17 @@ result = merge(base, update)
 ### Merging an Object into an Array
 
 When the existing value under a plain key (one without a modifier) is an array and the new value
-is an object, the object's keys are zero-based indices that edit the array. The suffix on each
-key selects the operation:
+is an object, the object's keys pick items in the array and say what to do with them. A key picks
+an item by **zero-based index** or by **slug** (the first string item equal to the key), and its
+suffix selects the operation. Below, `target` is an index or a slug:
 
 | Key | Operation |
 | --- | --- |
-| `index` | Replace that item. If the item and the value are both mergeable, merge the value into the item instead. |
-| `"index^"` | Insert the value before that item. A list value is inserted as a single item. |
-| `"index^^"` | Insert each element of the value, which must be a list, before that item. |
-| `"index--"` | Delete that item. The value is ignored. |
-| `"index/"` | Truncate the array immediately after that item. The value is ignored. |
+| `target` | Replace that item. If the item and the value are both mergeable, merge the value into the item instead. |
+| `"target^"` | Insert the value before that item. A list value is inserted as a single item. |
+| `"target^^"` | Insert each element of the value, which must be a list, before that item. |
+| `"target--"` | Delete that item. The value is ignored. |
+| `"target/"` | Truncate the array immediately after that item. The value is ignored. |
 | `"-^"`, `"-^^"` | Append the value (`-^`) or each element of a list value (`-^^`) to the end of the *resulting* array. Truncation and deletions never affect appends. |
 
 ```python
@@ -192,28 +193,64 @@ In `plugins`, item 1 (`"medium"`) was deleted, item 2 (`"advanced"`) was replace
 `"supergenius"` and `"deity"` were appended. `"watcher"` was ignored because index 8 is out of
 bounds for the original indices 0 to 5.
 
-**Keys and indexing**
+**The same update with slugs**
 
-- An index can be an int key (from a Python dict) or a decimal string. `2` and `"2"` are the same
-  index, and a dict that has both raises `ValueError`.
-- Indices always refer to the array as it was before this merge step. With
-  `merge(a, b, c)`, `c`'s indices refer to the array as `b` left it, not to `a`'s original.
-- Valid indices are `0` to `len - 1`. Out-of-bounds keys, including `"len^"`, are silently
-  ignored; use `"-^"` to append.
-- A malformed key raises `ValueError`: negative numbers, leading zeros (other than `"0"`),
-  whitespace, unknown suffixes such as `"3x"`, non-numeric keys such as `"foo"`, and `-` with
-  any suffix other than `^` or `^^`. A non-list value for `^^` also raises `ValueError`.
+Slug keys pick string items by value, so this `plugins` update gives the **same** `result`:
+
+```python
+update["plugins"] = {
+    "medium--": None,
+    "advanced": "pro",
+    8: "watcher",
+    "legend^": "expert",
+    4: {"name": "plug1"},
+    "4/": None,
+    "-^^": ["supergenius", "deity"]
+}
+```
+
+`"medium--"` deletes the first string item equal to `"medium"` (item 1), `"advanced"` replaces
+item 2, and `"legend^"` inserts before item 3. Item 4 is an object, so it can only be picked by
+index.
+
+**Keys and targets**
+
+- To parse a key, strip one suffix from its end, checking `^^`, then `^`, then `--`, then `/`.
+  What remains is the target. `-` with `^` or `^^` is the append target.
+- **Index:** an int key (from a Python dict) or a canonical non-negative decimal string such as
+  `"0"`, `"2"` or `"17"`. `2` and `"2"` are the same index, and a dict that has both raises
+  `ValueError`.
+- **Slug:** any other non-empty string target. It picks the **first** item in the array that is a
+  string exactly equal to the slug: case-sensitive, with no trimming or normalization. Objects,
+  arrays, numbers, booleans and null never match a slug.
+- Targets always resolve against the array as it was before this merge step, and every key is
+  resolved before any operation is applied, so earlier operations never shift what a later key
+  refers to. With `merge(a, b, c)`, `c`'s targets resolve against the array as `b` left it, not
+  against `a`'s original.
+- An index outside `0` to `len - 1` (including `"len^"`; use `"-^"` to append) or a slug with no
+  matching string item is silently ignored.
+- `ValueError` is raised for an empty target (`""`, `"^"`), digits with leading zeros (`"02"`),
+  `-` followed by digits (`"-1"`, or the int key `-1`), `-` with no suffix or a suffix other than
+  `^` or `^^`, and a non-list value for `^^`.
+- **Known limitation:** a string item that is all digits (such as `"12"`), or that ends with `^`,
+  `--` or `/`, can't be picked by slug, because its key would parse as an index or as a suffix.
+  Use its index instead.
 
 **Interactions**
 
+These apply once keys are resolved to indices, so a slug and an index that pick the same item
+behave exactly like two keys on the same index. That is not an error.
+
 - Operations at or before the truncation point apply. Replacing, merging or inserting before an
-  index after it is ignored. With several `/` keys, the smallest index wins.
+  index after it is ignored. With several `/` keys, the smallest resolved index wins.
 - Inserting before a deleted item still works: the inserted values take its place.
-- If one index has both a bare key and `--`, delete wins.
-- `/` combines with a bare key, `--` or an insert on the same index. For example, `2` plus
+- If one item has both a bare key and `--`, delete wins. For example, `"medium--"` plus
+  `1: "x"` deletes `"medium"`.
+- If one item has two bare keys (a slug and an index), the later key in the object wins.
+- `/` combines with a bare key, `--` or an insert on the same item. For example, `2` plus
   `"2/"` replaces item 2 and then truncates after it.
-- Several inserts at one index (`^` and `^^`) appear in the object's key order. Appends also
-  follow key order.
+- Several inserts on one item (`^` and `^^`, by index or slug) appear in the object's key order.
+  Appends also follow key order.
 
 **Mergeable types**
 
@@ -228,7 +265,7 @@ bounds for the original indices 0 to 5.
 - `"key!": {...}` still replaces the array with the object.
 - `key--` still removes the key.
 - `key-history` keeps its behavior; these rules apply only to plain keys.
-- Index-like keys merged into an object (not an array) are ordinary object keys.
+- Index-like and slug-like keys merged into an object (not an array) are ordinary object keys.
 
 ### Key Modifiers
 **Replace (!) and Omit (--)**
@@ -292,7 +329,7 @@ result = merge(base, update)
 ### `merge(*objs: dict) -> dict`
 Merges any number of JSON objects, left to right, according to the rules:
 1. Objects are merged recursively
-2. Arrays are replaced, except that an object merged into an array edits it by index
+2. Arrays are replaced, except that an object merged into an array edits it by index or slug
    (see [Merging an Object into an Array](#merging-an-object-into-an-array))
 3. Key modifiers change merge behavior:
    - `key!`: Replace value completely
@@ -304,7 +341,8 @@ Merges any number of JSON objects, left to right, according to the rules:
 Raises `TypeError` if an argument is not a dict, a value has an unsupported type, or a key is
 not a `str`. Nested dicts may also use `int` keys, which are converted to decimal strings (as in
 `json.dumps`) so that they can address array items. Raises `ValueError` for a malformed array
-index key, a non-list `^^` value, or a dict that has both an int key and its decimal string.
+key (empty target, leading zeros, `-` followed by digits, or `-` without `^`/`^^`), a non-list
+`^^` value, or a dict that has both an int key and its decimal string.
 
 ## Performance
 
