@@ -34,16 +34,23 @@ no service, I/O, or global state.
 | `key--` | Remove `key` from the result |
 | `key!` | Replace `key` with the new value (merged against null, so nested modifiers still apply) |
 | `key-history` | If both values are lists, concatenate them. If the old value is missing, use the new list. Otherwise merge normally. The key keeps its `-history` suffix. |
-| `key` | Deep merge: objects merge recursively, while lists and scalars are replaced by the newer value. If the old value is an array and the new value is an object, the object's keys edit the array by index (below). |
+| `key` | Deep merge: objects merge recursively, while lists and scalars are replaced by the newer value. If the old value is an array and the new value is an object, the object's keys edit the array by index or slug (below). |
 
 ### Object into array (`apply_array_ops`, 0.4.0+)
 
-Keys are `N` (replace, or merge when both sides are mergeable via `merge_value`), `"N^"`
-(insert one), `"N^^"` (insert each of a list), `"N--"` (delete), `"N/"` (truncate after),
-`"-^"` / `"-^^"` (append to the result). Indices refer to the array before this merge step;
-out-of-bounds indices are ignored; malformed keys and non-list `^^` values are errors. Ops after
-the smallest `/` are ignored, delete beats replace, inserts before a deleted item still land,
-and inserts at one index follow key order. The full rules are in `README.md`.
+`parse_array_key` strips one suffix (`^^`, then `^`, then `--`, then `/`; none means bare) and
+classifies the rest as a `Target`: `End` (`-` with `^`/`^^`, append), `Index` (canonical
+non-negative decimal; Python int keys arrive stringified), or `Slug` (any other non-empty
+string). Operations: bare (replace, or merge when both sides are mergeable via `merge_value`),
+`^` (insert one), `^^` (insert each of a list), `--` (delete), `/` (truncate after). A slug
+resolves to the first item that is a string exactly equal to it; non-string items never match.
+Every target resolves against the array before this merge step, before anything is applied.
+Out-of-bounds indices and unmatched slugs are ignored. Errors: empty target, leading zeros,
+`-` followed by digits, `-` without `^`/`^^`, and non-list `^^` values. After resolution, a slug
+and an index on the same item are just two keys on one index: ops after the smallest `/` are
+ignored, delete beats replace, two bare keys resolve last-wins, inserts before a deleted item
+still land, and inserts on one item follow key order. Known limitation: all-digit strings and
+strings ending in `^`, `--` or `/` can't be picked by slug. The full rules are in `README.md`.
 
 ## Design constraints
 

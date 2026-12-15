@@ -14,7 +14,7 @@ per-call cost and memory behaviour matter.
 
 - **`merge(*objs: dict) -> dict`**: merge dicts left to right. With no arguments it returns `{}`.
   It raises `TypeError` if any argument is not a dict or holds an unsupported value type, and
-  `ValueError` for malformed object-into-array index keys.
+  `ValueError` for malformed object-into-array keys.
 
 ## Repository layout
 

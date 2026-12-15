@@ -3,13 +3,15 @@
 ## Current work focus
 
 **PDT-4175**: object → array merge, released as **0.4.0** (breaking). When the existing value
-under a plain key is an array and the new value is an object, the object's keys are index
-operations on the array (replace/merge, `^`, `^^`, `--`, `/`, `-^`, `-^^`). The rules are in
-`README.md` ("Merging an Object into an Array") and `systemPatterns.md`.
+under a plain key is an array and the new value is an object, the object's keys are operations
+on the array (replace/merge, `^`, `^^`, `--`, `/`, `-^`, `-^^`) that pick items by index or by
+slug (first string item equal to the key). The spec was revised mid-review to add slugs; the
+ticket description is authoritative. The rules are in `README.md` ("Merging an Object into an
+Array") and `systemPatterns.md`.
 
 ## Recent changes
 
-- **0.4.0** (PDT-4175): object-into-array index edits; `merge_json_objects` returns
+- **0.4.0** (PDT-4175): object-into-array edits by index or slug; `merge_json_objects` returns
   `Result<Value, MergeError>` and `MergeError` becomes `ValueError`. Nested Python dicts accept
   `int` keys (stringified); top-level dicts still require `str` keys. serde_json
   `preserve_order` is on, so output keeps input key order (was sorted) and keys in one object
