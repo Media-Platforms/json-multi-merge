@@ -74,6 +74,39 @@ def test_history_with_non_list_replaces():
     }
 
 
+def test_union_set_merge():
+    assert merge({"a+": ["hnp"]}, {"a+": ["hnp", "pilot"]}) == {"a": ["hnp", "pilot"]}
+
+
+def test_union_preserves_first_seen_order():
+    assert merge({"scopes+": ["c", "a"]}, {"scopes+": ["b", "a", "d"]}) == {
+        "scopes": ["c", "a", "b", "d"]
+    }
+
+
+def test_union_strips_suffix():
+    assert merge({"enabled_scopes+": ["hnp"]}) == {"enabled_scopes": ["hnp"]}
+
+
+def test_union_three_levels():
+    assert merge(
+        {"scopes+": ["hnp"]},
+        {"scopes+": ["pilot"]},
+        {"scopes+": ["hnp", "beta"]},
+    ) == {"scopes": ["hnp", "pilot", "beta"]}
+
+
+def test_union_type_mismatch_last_wins():
+    assert merge({"a+": ["hnp"]}, {"a+": "not-an-array"}) == {"a": "not-an-array"}
+    assert merge({"a+": "not-an-array"}, {"a+": ["hnp"]}) == {"a": ["hnp"]}
+
+
+def test_history_still_appends_without_dedupe():
+    assert merge({"logs-history": [1, 2]}, {"logs-history": [2, 3]}) == {
+        "logs-history": [1, 2, 2, 3]
+    }
+
+
 def test_value_types_round_trip():
     value = {"s": "x", "i": -7, "big": 2**62, "f": 1.5, "t": True, "f2": False, "n": None}
     result = merge(value)

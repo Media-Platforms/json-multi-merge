@@ -31,6 +31,7 @@ enum Action {
     Replace,
     Merge,
     Append,
+    Union,
 }
 
 fn process_key(key: &str) -> (String, Action) {
@@ -38,11 +39,24 @@ fn process_key(key: &str) -> (String, Action) {
         (base.to_string(), Action::Omit)
     } else if let Some(base) = key.strip_suffix('!') {
         (base.to_string(), Action::Replace)
+    } else if let Some(base) = key.strip_suffix('+') {
+        (base.to_string(), Action::Union)
     } else if key.ends_with("-history") {
         (key.to_string(), Action::Append)
     } else {
         (key.to_string(), Action::Merge)
     }
+}
+
+/// Merge two arrays as a set union: drop duplicates, keep first-seen order.
+fn union_arrays(existing: &[Value], new: &[Value]) -> Vec<Value> {
+    let mut combined = Vec::with_capacity(existing.len() + new.len());
+    for item in existing.iter().chain(new.iter()) {
+        if !combined.contains(item) {
+            combined.push(item.clone());
+        }
+    }
+    combined
 }
 
 fn merge_json_objects(a: &Value, b: &Value) -> Value {
@@ -77,6 +91,21 @@ fn merge_json_objects(a: &Value, b: &Value) -> Value {
                                 base.insert(base_key, Value::Array(new_arr.clone()));
                             },
                             _ => {
+                                let merged = merge_json_objects(existing, b_val);
+                                base.insert(base_key, merged);
+                            }
+                        }
+                    },
+                    Action::Union => {
+                        let existing = base.get(&base_key).unwrap_or(&Value::Null);
+
+                        match (existing, b_val) {
+                            (Value::Array(existing_arr), Value::Array(new_arr)) => {
+                                let combined = union_arrays(existing_arr, new_arr);
+                                base.insert(base_key, Value::Array(combined));
+                            },
+                            _ => {
+                                // Type conflict (or missing existing): last value wins.
                                 let merged = merge_json_objects(existing, b_val);
                                 base.insert(base_key, merged);
                             }
@@ -409,5 +438,69 @@ mod tests {
         let merged = merge_json_objects(&a, &b);
         assert_eq!(merged["logs-history"], json!([1, 2, 3, 4]));
         assert_eq!(merged["count"], 4);
+    }
+
+    fn fold_merge(objs: &[Value]) -> Value {
+        objs.iter()
+            .fold(Value::Object(Map::new()), |acc, x| merge_json_objects(&acc, x))
+    }
+
+    #[test]
+    fn test_union_set_merge() {
+        // Match the Python API: fold from {}, so each object's `+` is processed.
+        let merged = fold_merge(&[json!({"a+": ["hnp"]}), json!({"a+": ["hnp", "pilot"]})]);
+        assert_eq!(merged, json!({"a": ["hnp", "pilot"]}));
+    }
+
+    #[test]
+    fn test_union_preserves_first_seen_order() {
+        let merged = fold_merge(&[
+            json!({"scopes+": ["c", "a"]}),
+            json!({"scopes+": ["b", "a", "d"]}),
+        ]);
+        assert_eq!(merged, json!({"scopes": ["c", "a", "b", "d"]}));
+    }
+
+    #[test]
+    fn test_union_strips_suffix() {
+        let merged = fold_merge(&[json!({"enabled_scopes+": ["hnp"]})]);
+        assert_eq!(merged, json!({"enabled_scopes": ["hnp"]}));
+        assert!(merged.get("enabled_scopes+").is_none());
+    }
+
+    #[test]
+    fn test_union_three_levels() {
+        let merged = fold_merge(&[
+            json!({"scopes+": ["hnp"]}),
+            json!({"scopes+": ["pilot"]}),
+            json!({"scopes+": ["hnp", "beta"]}),
+        ]);
+        assert_eq!(merged, json!({"scopes": ["hnp", "pilot", "beta"]}));
+    }
+
+    #[test]
+    fn test_union_type_mismatch_last_wins() {
+        assert_eq!(
+            fold_merge(&[json!({"a+": ["hnp"]}), json!({"a+": "not-an-array"})]),
+            json!({"a": "not-an-array"})
+        );
+        assert_eq!(
+            fold_merge(&[json!({"a+": "not-an-array"}), json!({"a+": ["hnp"]})]),
+            json!({"a": ["hnp"]})
+        );
+    }
+
+    #[test]
+    fn test_union_with_plain_key_then_suffix() {
+        // Plain key leaves an array under "a"; later a+ unions into it.
+        let merged = fold_merge(&[json!({"a": ["hnp"]}), json!({"a+": ["pilot", "hnp"]})]);
+        assert_eq!(merged, json!({"a": ["hnp", "pilot"]}));
+    }
+
+    #[test]
+    fn test_history_unchanged_by_union() {
+        let merged = fold_merge(&[json!({"logs-history": [1, 2]}), json!({"logs-history": [2, 3]})]);
+        // -history still appends without dedupe and keeps the suffix.
+        assert_eq!(merged["logs-history"], json!([1, 2, 2, 3]));
     }
 }
