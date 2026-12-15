@@ -30,6 +30,7 @@ no service, I/O, or global state.
 | --- | --- |
 | `key--` | Remove `key` from the result |
 | `key!` | Replace `key` with the new value (merged against null, so nested modifiers still apply) |
+| `key+` | If both values are lists, merge as a set union (drop duplicates, keep first-seen order). Otherwise last value wins. The `+` suffix is stripped from the output key. |
 | `key-history` | If both values are lists, concatenate them. If the old value is missing, use the new list. Otherwise merge normally. The key keeps its `-history` suffix. |
 | `key` | Deep merge: objects merge recursively, while lists and scalars are replaced by the newer value |
 

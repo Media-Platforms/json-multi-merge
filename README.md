@@ -10,6 +10,7 @@ modifiers.
 - **Key Modifiers**:
   - `key!` - Replace value instead of merging
   - `key--` - Remove this key from the result
+  - `key+` - Merge array values as a set union (dedupe, first-seen order); suffix stripped
   - `key-history` - Append list value instead of replacing
 - **Type Conflict Resolution**: Last object's type wins
 - **Null Handling**: Treat null as a regular value
@@ -139,6 +140,14 @@ result = merge(config, update)
 # {"debug": False}
 ```
 
+**Set union (+)**
+```python
+client = {"enabled_scopes+": ["hnp"]}
+brand = {"enabled_scopes+": ["hnp", "pilot"]}
+result = merge(client, brand)
+# {"enabled_scopes": ["hnp", "pilot"]}
+```
+
 ### Deeply Nested Modifiers
 ```python
 base = {
@@ -188,6 +197,8 @@ Merges two JSON objects according to the rules:
 3. Key modifiers change merge behavior:
    - `key!`: Replace value completely
    - `key--`: Remove key from result
+   - `key+`: Merge arrays as a set union (dedupe, first-seen order); strip `+` from the output key
+   - `key-history`: Append list values; keep the `-history` suffix
 4. Last object's value type wins in conflicts
 
 ## Performance

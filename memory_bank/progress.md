@@ -4,7 +4,7 @@
 
 | Area | Status |
 | --- | --- |
-| `merge()` with `--`, `!`, `-history` modifiers | Production / stable |
+| `merge()` with `--`, `!`, `+`, `-history` modifiers | Production / stable (`+` added in 0.4.0) |
 | Python 3.14 support (no per-call leak) | Fixed in 0.3.2 |
 | Rust unit tests + pytest suite | Enforced in CI |
 | CI matrix Python 3.9–3.14 | `test.yaml` and release `test-wheels` |
@@ -39,3 +39,4 @@ publish releases.
 | --- | --- |
 | 0.3.1 | PyO3 0.20, `cp37-abi3`. Leaks on Python 3.14. |
 | 0.3.2 | PyO3 0.30.1, `cp39-abi3`. Leak fixed; CI 3.9–3.14. Docs/guardrails (AGENTS.md, memory bank, CODEOWNERS, PR template) land on this version without a separate release. |
+| 0.4.0 | Add `key+` set-union array merge (dedupe, first-seen order; suffix stripped). |
