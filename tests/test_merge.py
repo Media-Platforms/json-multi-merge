@@ -99,6 +99,10 @@ def test_union_three_levels():
 def test_union_type_mismatch_last_wins():
     assert merge({"a+": ["hnp"]}, {"a+": "not-an-array"}) == {"a": "not-an-array"}
     assert merge({"a+": "not-an-array"}, {"a+": ["hnp"]}) == {"a": ["hnp"]}
+    # Non-array objects replace (last wins); nested modifiers still apply.
+    assert merge({"a+": {"keep": 1, "old": 2}}, {"a+": {"keep": 9, "drop--": True}}) == {
+        "a": {"keep": 9}
+    }
 
 
 def test_history_still_appends_without_dedupe():

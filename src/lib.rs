@@ -106,7 +106,9 @@ fn merge_json_objects(a: &Value, b: &Value) -> Value {
                             },
                             _ => {
                                 // Type conflict (or missing existing): last value wins.
-                                let merged = merge_json_objects(existing, b_val);
+                                // Merge against null (like Replace) so nested modifiers apply
+                                // and earlier object keys are not deep-merged in.
+                                let merged = merge_json_objects(&Value::Null, b_val);
                                 base.insert(base_key, merged);
                             }
                         }
@@ -487,6 +489,14 @@ mod tests {
         assert_eq!(
             fold_merge(&[json!({"a+": "not-an-array"}), json!({"a+": ["hnp"]})]),
             json!({"a": ["hnp"]})
+        );
+        // Non-array objects must replace, not deep-merge.
+        assert_eq!(
+            fold_merge(&[
+                json!({"a+": {"keep": 1, "old": 2}}),
+                json!({"a+": {"keep": 9, "drop--": true}}),
+            ]),
+            json!({"a": {"keep": 9}})
         );
     }
 
