@@ -4,9 +4,9 @@
 
 | Technology | Role |
 | --- | --- |
-| Rust (stable, edition 2021) | Implementation language |
+| Rust (stable >= 1.85, edition 2021) | Implementation language (PyO3 0.30 needs 1.85) |
 | PyO3 0.30 (`abi3-py39`) | Python bindings, stable ABI wheels |
-| serde_json | Intermediate JSON value type |
+| serde_json (`preserve_order`) | Intermediate JSON value type; keeps input key order |
 | maturin >= 1.9, < 2.0 | Build backend (`pyproject.toml`), wheel builds and upload in CI |
 | Python 3.9+ | Supported runtime (CI tests 3.9–3.14) |
 | pytest | Python behaviour and leak tests |
@@ -55,8 +55,10 @@ pytest tests                    # behaviour + leak regression tests
 
 ## Testing patterns
 
-- Rust tests in `src/lib.rs` cover the merge rules on `serde_json::Value`, with no Python
-  involved.
+- Rust tests in `src/lib.rs` cover the merge rules on `serde_json::Value`. Tests of the Python
+  key conversion (`test_py_*`) embed Python with `Python::initialize()` + `Python::attach`.
+- Each object-into-array operation and interaction rule has a matching test in both Rust
+  (`test_array_*`) and pytest (`test_array_*`). Keep them in step when the rules change.
 - `tests/test_merge.py` covers the Python surface: modifiers, nesting, lists, value types,
   `TypeError` cases, and inputs not being mutated.
 - Leak regression tests call `merge()` 1,000 times. They check that `gc.collect()` leaves no
