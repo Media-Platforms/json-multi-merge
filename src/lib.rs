@@ -127,47 +127,59 @@ enum ArrayOp {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Position {
+enum Target<'a> {
     Index(usize),
+    Slug(&'a str),
     End,
 }
 
-fn parse_array_key(key: &str) -> Result<(Position, ArrayOp), MergeError> {
-    let invalid = || {
-        MergeError(format!(
-            "Invalid array index key {key:?}: expected N, \"N^\", \"N^^\", \"N--\", \"N/\", \
-             \"-^\" or \"-^^\", where N is a non-negative integer without leading zeros"
-        ))
-    };
-
-    if let Some(suffix) = key.strip_prefix('-') {
-        return match suffix {
-            "^" => Ok((Position::End, ArrayOp::InsertOne)),
-            "^^" => Ok((Position::End, ArrayOp::InsertEach)),
-            _ => Err(invalid()),
-        };
-    }
-
-    let digit_count = key.bytes().take_while(u8::is_ascii_digit).count();
-    let (digits, suffix) = key.split_at(digit_count);
-    if digits.is_empty() || (digits.len() > 1 && digits.starts_with('0')) {
-        return Err(invalid());
-    }
-    let op = match suffix {
-        "" => ArrayOp::Replace,
-        "^" => ArrayOp::InsertOne,
-        "^^" => ArrayOp::InsertEach,
-        "--" => ArrayOp::Delete,
-        "/" => ArrayOp::Truncate,
-        _ => return Err(invalid()),
-    };
-    // Only overflow can fail here, and an index that large is out of bounds for any array.
-    let index = digits.parse().unwrap_or(usize::MAX);
-    Ok((Position::Index(index), op))
+fn is_ascii_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Applies the index-keyed operations in `ops` to `arr`. Indices refer to `arr` as given,
-/// not to the array as it changes.
+/// Splits an array key into its target and operation: one suffix (`^^`, `^`, `--` or `/`,
+/// checked in that order) is stripped, and the rest is `-` (append), a canonical decimal
+/// index, or a slug.
+fn parse_array_key(key: &str) -> Result<(Target<'_>, ArrayOp), MergeError> {
+    let invalid = |reason: &str| MergeError(format!("Invalid array key {key:?}: {reason}"));
+
+    let (target, op) = if let Some(target) = key.strip_suffix("^^") {
+        (target, ArrayOp::InsertEach)
+    } else if let Some(target) = key.strip_suffix('^') {
+        (target, ArrayOp::InsertOne)
+    } else if let Some(target) = key.strip_suffix("--") {
+        (target, ArrayOp::Delete)
+    } else if let Some(target) = key.strip_suffix('/') {
+        (target, ArrayOp::Truncate)
+    } else {
+        (key, ArrayOp::Replace)
+    };
+
+    if target == "-" {
+        return match op {
+            ArrayOp::InsertOne | ArrayOp::InsertEach => Ok((Target::End, op)),
+            _ => Err(invalid("\"-\" appends and must be followed by ^ or ^^")),
+        };
+    }
+    if target.is_empty() {
+        return Err(invalid("the target before the suffix is empty"));
+    }
+    if target.strip_prefix('-').is_some_and(is_ascii_digits) {
+        return Err(invalid("negative indices are not allowed"));
+    }
+    if is_ascii_digits(target) {
+        if target.len() > 1 && target.starts_with('0') {
+            return Err(invalid("indices can't have leading zeros"));
+        }
+        // Only overflow can fail here, and an index that large is out of bounds for any array.
+        let index = target.parse().unwrap_or(usize::MAX);
+        return Ok((Target::Index(index), op));
+    }
+    Ok((Target::Slug(target), op))
+}
+
+/// Applies the operations in `ops` to `arr`. Every target (index or slug) resolves against
+/// `arr` as given, not against the array as it changes.
 fn apply_array_ops(arr: &[Value], ops: &Map<String, Value>) -> MergeResult {
     let len = arr.len();
     let mut replacements: Vec<Option<&Value>> = vec![None; len];
@@ -177,7 +189,7 @@ fn apply_array_ops(arr: &[Value], ops: &Map<String, Value>) -> MergeResult {
     let mut last_kept = len.checked_sub(1);
 
     for (key, val) in ops {
-        let (position, op) = parse_array_key(key)?;
+        let (target, op) = parse_array_key(key)?;
         let items = match op {
             ArrayOp::InsertOne => vec![merge_json_objects(&Value::Null, val)?],
             ArrayOp::InsertEach => match val {
@@ -192,15 +204,23 @@ fn apply_array_ops(arr: &[Value], ops: &Map<String, Value>) -> MergeResult {
             _ => Vec::new(),
         };
 
-        match position {
-            Position::End => appends.extend(items),
-            Position::Index(i) if i < len => match op {
-                ArrayOp::Replace => replacements[i] = Some(val),
-                ArrayOp::Delete => deleted[i] = true,
-                ArrayOp::Truncate => last_kept = last_kept.map(|last| last.min(i)),
-                ArrayOp::InsertOne | ArrayOp::InsertEach => inserts[i].extend(items),
+        let i = match target {
+            Target::End => {
+                appends.extend(items);
+                continue;
+            }
+            Target::Index(i) if i < len => i,
+            Target::Index(_) => continue,
+            Target::Slug(slug) => match arr.iter().position(|item| item.as_str() == Some(slug)) {
+                Some(i) => i,
+                None => continue,
             },
-            Position::Index(_) => {}
+        };
+        match op {
+            ArrayOp::Replace => replacements[i] = Some(val),
+            ArrayOp::Delete => deleted[i] = true,
+            ArrayOp::Truncate => last_kept = last_kept.map(|last| last.min(i)),
+            ArrayOp::InsertOne | ArrayOp::InsertEach => inserts[i].extend(items),
         }
     }
 
@@ -776,28 +796,265 @@ mod tests {
         );
     }
 
+    fn assert_key_error(key: &str, reason: &str) {
+        let err = apply_err(letters(), json!({key: 1}));
+        assert!(err.starts_with(&format!("Invalid array key {key:?}")), "{key:?}: {err}");
+        assert!(err.contains(reason), "{key:?}: {err}");
+    }
+
     #[test]
-    fn test_array_malformed_keys_raise() {
-        for key in [
-            "-1", "-0", "-1^", "01", "00", "007^", " 2", "2 ", "\t2", "3x", "2^^^", "2-", "2---",
-            "2//", "2!", "+2", "2.0", "1e3", "\u{ff12}", "foo", "", "-", "--", "-/", "---",
-            "-^^^", "-x", "^", "^^", "/",
-        ] {
-            let err = apply_err(letters(), json!({key: 1}));
-            assert!(err.starts_with("Invalid array index key"), "{key:?}: {err}");
+    fn test_array_empty_target_raises() {
+        for key in ["", "^", "^^", "--", "/"] {
+            assert_key_error(key, "empty");
+        }
+    }
+
+    #[test]
+    fn test_array_leading_zero_index_raises() {
+        for key in ["01", "02", "00", "007^", "01--", "02/", "00^^"] {
+            assert_key_error(key, "leading zeros");
+        }
+    }
+
+    #[test]
+    fn test_array_negative_index_raises() {
+        for key in ["-1", "-0", "-01", "-1^", "-12^^", "-3--", "-4/"] {
+            assert_key_error(key, "negative");
+        }
+    }
+
+    #[test]
+    fn test_array_dash_without_append_suffix_raises() {
+        for key in ["-", "---", "-/"] {
+            assert_key_error(key, "must be followed by ^ or ^^");
         }
     }
 
     #[test]
     fn test_array_malformed_key_raises_even_with_valid_keys() {
-        let err = apply_err(letters(), json!({"0": "A", "foo": 1}));
-        assert!(err.contains("\"foo\""), "{err}");
+        let err = apply_err(letters(), json!({"0": "A", "c": "C", "01": 1}));
+        assert!(err.contains("\"01\""), "{err}");
     }
 
     #[test]
     fn test_array_nested_malformed_key_raises() {
-        let err = merge_err(&json!({"a": {"b": [[1]]}}), &json!({"a": {"b": {"0": {"x": 1}}}}));
-        assert!(err.contains("\"x\""), "{err}");
+        let err = merge_err(&json!({"a": {"b": [[1]]}}), &json!({"a": {"b": {"0": {"-1": 1}}}}));
+        assert!(err.contains("\"-1\""), "{err}");
+    }
+
+    #[test]
+    fn test_array_slug_ticket_example_matches_index_example() {
+        let config = json!({
+            "data": {"rating": 3},
+            "debug": {"level": 1},
+            "plugins": ["basic", "medium", "advanced", "legend", {"custom": 123}, "extra"],
+            "temp_data": {"key": "value"}
+        });
+        let by_slug = json!({
+            "data": {"source": "user"},
+            "debug!": {"format": "verbose"},
+            "plugins": {
+                "medium--": null,
+                "advanced": "pro",
+                "8": "watcher",
+                "legend^": "expert",
+                "4": {"name": "plug1"},
+                "4/": null,
+                "-^^": ["supergenius", "deity"]
+            },
+            "temp_data--": null
+        });
+        let by_index = json!({
+            "data": {"source": "user"},
+            "debug!": {"format": "verbose"},
+            "plugins": {
+                "1--": null,
+                "2": "pro",
+                "8": "watcher",
+                "3^": "expert",
+                "4": {"name": "plug1"},
+                "4/": null,
+                "-^^": ["supergenius", "deity"]
+            },
+            "temp_data--": null
+        });
+        assert_eq!(merge_ok(&config, &by_slug), merge_ok(&config, &by_index));
+        assert_eq!(
+            merge_ok(&config, &by_slug)["plugins"],
+            json!(["basic", "pro", "expert", "legend", {"custom": 123, "name": "plug1"}, "supergenius", "deity"])
+        );
+    }
+
+    #[test]
+    fn test_array_slug_replace_item() {
+        assert_eq!(apply(letters(), json!({"b": "B"})), json!(["a", "B", "c", "d", "e"]));
+    }
+
+    #[test]
+    fn test_array_slug_replace_with_object_applies_modifiers() {
+        assert_eq!(
+            apply(json!(["a", "b"]), json!({"b": {"x": 1, "y--": 2}})),
+            json!(["a", {"x": 1}])
+        );
+    }
+
+    #[test]
+    fn test_array_slug_insert_before() {
+        assert_eq!(apply(letters(), json!({"c^": [1, 2]})), json!(["a", "b", [1, 2], "c", "d", "e"]));
+    }
+
+    #[test]
+    fn test_array_slug_insert_each() {
+        assert_eq!(apply(letters(), json!({"c^^": [1, 2]})), json!(["a", "b", 1, 2, "c", "d", "e"]));
+    }
+
+    #[test]
+    fn test_array_slug_insert_each_requires_list() {
+        for key in ["c^^", "nomatch^^"] {
+            let err = apply_err(letters(), json!({key: "x"}));
+            assert!(err.contains("must be a list"), "{err}");
+        }
+    }
+
+    #[test]
+    fn test_array_slug_delete() {
+        assert_eq!(apply(letters(), json!({"b--": "ignored"})), json!(["a", "c", "d", "e"]));
+    }
+
+    #[test]
+    fn test_array_slug_truncate() {
+        assert_eq!(apply(letters(), json!({"b/": "ignored"})), json!(["a", "b"]));
+    }
+
+    #[test]
+    fn test_array_slug_picks_first_of_duplicates() {
+        assert_eq!(
+            apply(json!(["x", "a", "x", "x"]), json!({"x": "X", "x^": "I"})),
+            json!(["I", "X", "a", "x", "x"])
+        );
+        assert_eq!(apply(json!(["x", "a", "x"]), json!({"x--": null})), json!(["a", "x"]));
+    }
+
+    #[test]
+    fn test_array_slug_never_matches_non_string_items() {
+        let arr = json!([{"x": 1}, ["x"], true, null, 1.5, {"a": "x"}, "x"]);
+        assert_eq!(
+            apply(arr, json!({"x": "X", "true--": null, "null--": null, "1.5--": null, "a--": null})),
+            json!([{"x": 1}, ["x"], true, null, 1.5, {"a": "x"}, "X"])
+        );
+    }
+
+    #[test]
+    fn test_array_slug_is_exact_and_case_sensitive() {
+        assert_eq!(
+            apply(json!(["Medium", " medium", "medium ", "medium"]), json!({"medium": "M"})),
+            json!(["Medium", " medium", "medium ", "M"])
+        );
+        assert_eq!(
+            apply(json!(["medium", " medium"]), json!({" medium": "S"})),
+            json!(["medium", "S"])
+        );
+    }
+
+    #[test]
+    fn test_array_unmatched_slug_ignored() {
+        assert_eq!(
+            apply(letters(), json!({"zz": 1, "zz^": 2, "zz^^": [3], "zz--": null, "zz/": null})),
+            letters()
+        );
+        assert_eq!(apply(json!([]), json!({"a": 1, "-^": "z"})), json!(["z"]));
+    }
+
+    #[test]
+    fn test_array_non_index_strings_are_slugs() {
+        let keys = [
+            " 2", "2 ", "\t2", "3x", "2.0", "+2", "1e3", "\u{ff12}", "-x", "foo", "2!", "2-", "-^-",
+        ];
+        for key in keys {
+            assert_eq!(
+                apply(json!(["a", key, "b"]), json!({key: "hit"})),
+                json!(["a", "hit", "b"]),
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_array_slug_target_keeps_inner_suffix_characters() {
+        assert_eq!(
+            apply(json!(["2^", "2-", "2/"]), json!({"2^^^": ["A"], "2---": null, "2//": null})),
+            json!(["A", "2^", "2/"])
+        );
+    }
+
+    #[test]
+    fn test_array_slug_known_limitation() {
+        assert_eq!(
+            apply(json!(["12", "a^", "b--", "c/", "a", "b", "c"]), json!({"12": "X", "a^": "Y", "b--": null, "c/": null})),
+            json!(["12", "a^", "b--", "c/", "Y", "a", "c"])
+        );
+    }
+
+    #[test]
+    fn test_array_slug_and_index_same_item_delete_wins() {
+        let arr = json!(["basic", "medium", "advanced"]);
+        assert_eq!(apply(arr.clone(), json!({"medium--": null, "1": "x"})), json!(["basic", "advanced"]));
+        assert_eq!(apply(arr, json!({"1": "x", "medium--": null})), json!(["basic", "advanced"]));
+    }
+
+    #[test]
+    fn test_array_slug_and_index_same_item_inserts_keep_key_order() {
+        assert_eq!(
+            apply(json!(["a", "b"]), json!({"b^": "X", "1^^": ["Y", "Z"], "b^^": ["W"]})),
+            json!(["a", "X", "Y", "Z", "W", "b"])
+        );
+    }
+
+    #[test]
+    fn test_array_slug_and_index_smallest_truncation_wins() {
+        assert_eq!(apply(letters(), json!({"d/": null, "1/": null})), json!(["a", "b"]));
+        assert_eq!(apply(letters(), json!({"3/": null, "b/": null})), json!(["a", "b"]));
+    }
+
+    #[test]
+    fn test_array_slug_and_index_truncate_with_replace() {
+        assert_eq!(apply(letters(), json!({"c": "C", "2/": null})), json!(["a", "b", "C"]));
+    }
+
+    #[test]
+    fn test_array_slug_and_index_bare_keys_last_wins() {
+        assert_eq!(apply(letters(), json!({"b": "slug", "1": "index"})), json!(["a", "index", "c", "d", "e"]));
+        assert_eq!(apply(letters(), json!({"1": "index", "b": "slug"})), json!(["a", "slug", "c", "d", "e"]));
+    }
+
+    #[test]
+    fn test_array_slugs_resolve_against_before_merge_array() {
+        assert_eq!(
+            apply(
+                json!(["a", "b", "c"]),
+                json!({"a--": null, "b^": "a", "a^": "z", "new--": null, "-^": "new", "c": "C"})
+            ),
+            json!(["z", "a", "b", "C", "new"])
+        );
+    }
+
+    #[test]
+    fn test_array_variadic_slugs_resolve_against_previous_step() {
+        let steps = [
+            json!({"k": ["a", "b"]}),
+            json!({"k": {"a--": null, "-^": "c"}}),
+            json!({"k": {"a": "A", "c": "C", "b^": "x"}}),
+        ];
+        let merged = steps.iter().fold(json!({}), |acc, x| merge_ok(&acc, x));
+        assert_eq!(merged, json!({"k": ["x", "b", "C"]}));
+    }
+
+    #[test]
+    fn test_array_slug_in_nested_array_item() {
+        assert_eq!(
+            apply(json!([["x", "y"], "z"]), json!({"0": {"y--": null, "x^": "w"}})),
+            json!([["w", "x"], "z"])
+        );
     }
 
     #[test]
