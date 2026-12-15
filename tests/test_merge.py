@@ -118,40 +118,61 @@ def apply(array, ops):
     return merge({"k": array}, {"k": ops})["k"]
 
 
-def test_object_into_array_ticket_example():
-    config = {
-        "data": {"rating": 3},
-        "debug": {"level": 1},
-        "plugins": ["basic", "medium", "advanced", "legend", {"custom": 123}, "extra"],
-        "temp_data": {"key": "value"},
-    }
-    update = {
+TICKET_CONFIG = {
+    "data": {"rating": 3},
+    "debug": {"level": 1},
+    "plugins": ["basic", "medium", "advanced", "legend", {"custom": 123}, "extra"],
+    "temp_data": {"key": "value"},
+}
+
+TICKET_RESULT = {
+    "data": {"rating": 3, "source": "user"},
+    "debug": {"format": "verbose"},
+    "plugins": [
+        "basic",
+        "pro",
+        "expert",
+        "legend",
+        {"custom": 123, "name": "plug1"},
+        "supergenius",
+        "deity",
+    ],
+}
+
+
+def ticket_update(plugins):
+    return {
         "data": {"source": "user"},
         "debug!": {"format": "verbose"},
-        "plugins": {
-            "1--": None,
-            2: "pro",
-            8: "watcher",
-            "3^": "expert",
-            4: {"name": "plug1"},
-            "4/": None,
-            "-^^": ["supergenius", "deity"],
-        },
+        "plugins": plugins,
         "temp_data--": None,
     }
-    assert merge(config, update) == {
-        "data": {"rating": 3, "source": "user"},
-        "debug": {"format": "verbose"},
-        "plugins": [
-            "basic",
-            "pro",
-            "expert",
-            "legend",
-            {"custom": 123, "name": "plug1"},
-            "supergenius",
-            "deity",
-        ],
-    }
+
+
+def test_object_into_array_ticket_example():
+    update = ticket_update({
+        "1--": None,
+        2: "pro",
+        8: "watcher",
+        "3^": "expert",
+        4: {"name": "plug1"},
+        "4/": None,
+        "-^^": ["supergenius", "deity"],
+    })
+    assert merge(TICKET_CONFIG, update) == TICKET_RESULT
+
+
+def test_object_into_array_ticket_slug_example():
+    update = ticket_update({
+        "medium--": None,
+        "advanced": "pro",
+        8: "watcher",
+        "legend^": "expert",
+        4: {"name": "plug1"},
+        "4/": None,
+        "-^^": ["supergenius", "deity"],
+    })
+    assert merge(TICKET_CONFIG, update) == TICKET_RESULT
 
 
 def test_array_replace_item():
@@ -195,7 +216,7 @@ def test_array_insert_each():
     assert apply(["a", "b"], {"1^^": [1, 2]}) == ["a", 1, 2, "b"]
 
 
-@pytest.mark.parametrize("key", ["1^^", "-^^", "99^^"])
+@pytest.mark.parametrize("key", ["1^^", "-^^", "99^^", "nomatch^^"])
 @pytest.mark.parametrize("value", ["x", 1, None, {"a": 1}])
 def test_array_insert_each_requires_list(key, value):
     with pytest.raises(ValueError, match="must be a list"):
@@ -270,22 +291,155 @@ def test_array_out_of_bounds_ignored():
     assert apply(["a", "b"], ops) == ["a", "b"]
 
 
-@pytest.mark.parametrize(
-    "key",
-    [
-        -1, "-1", "-0", "-1^", "01", "00", "007^", " 2", "2 ", "\t2", "3x", "2^^^", "2-",
-        "2---", "2//", "2!", "+2", "2.0", "1e3", "\uff12", "foo", "", "-", "--", "-/", "---",
-        "-^^^", "-x", "^", "^^", "/",
-    ],
-)
-def test_array_malformed_keys_raise(key):
-    with pytest.raises(ValueError, match="Invalid array index key"):
+@pytest.mark.parametrize("key", ["", "^", "^^", "--", "/"])
+def test_array_empty_target_raises(key):
+    with pytest.raises(ValueError, match="Invalid array key .*empty"):
         apply(LETTERS, {key: 1})
 
 
+@pytest.mark.parametrize("key", ["01", "02", "00", "007^", "01--", "02/", "00^^"])
+def test_array_leading_zero_index_raises(key):
+    with pytest.raises(ValueError, match="Invalid array key .*leading zeros"):
+        apply(LETTERS, {key: 1})
+
+
+@pytest.mark.parametrize("key", [-1, -12, "-1", "-0", "-01", "-1^", "-12^^", "-3--", "-4/"])
+def test_array_negative_index_raises(key):
+    with pytest.raises(ValueError, match="Invalid array key .*negative"):
+        apply(LETTERS, {key: 1})
+
+
+@pytest.mark.parametrize("key", ["-", "---", "-/"])
+def test_array_dash_without_append_suffix_raises(key):
+    with pytest.raises(ValueError, match=r"Invalid array key .*must be followed by \^ or \^\^"):
+        apply(LETTERS, {key: 1})
+
+
+def test_array_malformed_key_raises_even_with_valid_keys():
+    with pytest.raises(ValueError, match='"01"'):
+        apply(LETTERS, {0: "A", "c": "C", "01": 1})
+
+
 def test_array_nested_malformed_key_raises():
-    with pytest.raises(ValueError, match="Invalid array index key"):
-        merge({"a": {"b": [[1]]}}, {"a": {"b": {0: {"x": 1}}}})
+    with pytest.raises(ValueError, match="Invalid array key"):
+        merge({"a": {"b": [[1]]}}, {"a": {"b": {0: {"-1": 1}}}})
+
+
+def test_array_slug_replace_item():
+    assert apply(LETTERS, {"b": "B"}) == ["a", "B", "c", "d", "e"]
+
+
+def test_array_slug_replace_with_object_applies_modifiers():
+    assert apply(["a", "b"], {"b": {"x": 1, "y--": 2}}) == ["a", {"x": 1}]
+
+
+def test_array_slug_insert_before():
+    assert apply(LETTERS, {"c^": [1, 2]}) == ["a", "b", [1, 2], "c", "d", "e"]
+
+
+def test_array_slug_insert_each():
+    assert apply(LETTERS, {"c^^": [1, 2]}) == ["a", "b", 1, 2, "c", "d", "e"]
+
+
+@pytest.mark.parametrize("key", ["c^^", "nomatch^^"])
+def test_array_slug_insert_each_requires_list(key):
+    with pytest.raises(ValueError, match="must be a list"):
+        apply(LETTERS, {key: "x"})
+
+
+def test_array_slug_delete():
+    assert apply(LETTERS, {"b--": "ignored"}) == ["a", "c", "d", "e"]
+
+
+def test_array_slug_truncate():
+    assert apply(LETTERS, {"b/": "ignored"}) == ["a", "b"]
+
+
+def test_array_slug_picks_first_of_duplicates():
+    assert apply(["x", "a", "x", "x"], {"x": "X", "x^": "I"}) == ["I", "X", "a", "x", "x"]
+    assert apply(["x", "a", "x"], {"x--": None}) == ["a", "x"]
+
+
+def test_array_slug_never_matches_non_string_items():
+    array = [{"x": 1}, ["x"], True, None, 1.5, {"a": "x"}, "x"]
+    ops = {"x": "X", "True--": None, "true--": None, "None--": None, "1.5--": None, "a--": None}
+    assert apply(array, ops) == [{"x": 1}, ["x"], True, None, 1.5, {"a": "x"}, "X"]
+
+
+def test_array_slug_is_exact_and_case_sensitive():
+    assert apply(["Medium", " medium", "medium ", "medium"], {"medium": "M"}) == [
+        "Medium", " medium", "medium ", "M",
+    ]
+    assert apply(["medium", " medium"], {" medium": "S"}) == ["medium", "S"]
+
+
+def test_array_unmatched_slug_ignored():
+    ops = {"zz": 1, "zz^": 2, "zz^^": [3], "zz--": None, "zz/": None}
+    assert apply(LETTERS, ops) == LETTERS
+    assert apply([], {"a": 1, "-^": "z"}) == ["z"]
+
+
+@pytest.mark.parametrize(
+    "key",
+    [" 2", "2 ", "\t2", "3x", "2.0", "+2", "1e3", "\uff12", "-x", "foo", "2!", "2-", "-^-"],
+)
+def test_array_non_index_strings_are_slugs(key):
+    assert apply(["a", key, "b"], {key: "hit"}) == ["a", "hit", "b"]
+
+
+def test_array_slug_target_keeps_inner_suffix_characters():
+    assert apply(["2^", "2-", "2/"], {"2^^^": ["A"], "2---": None, "2//": None}) == [
+        "A", "2^", "2/",
+    ]
+
+
+def test_array_slug_known_limitation():
+    array = ["12", "a^", "b--", "c/", "a", "b", "c"]
+    ops = {"12": "X", "a^": "Y", "b--": None, "c/": None}
+    assert apply(array, ops) == ["12", "a^", "b--", "c/", "Y", "a", "c"]
+
+
+def test_array_slug_and_index_same_item_delete_wins():
+    array = ["basic", "medium", "advanced"]
+    assert apply(array, {"medium--": None, 1: "x"}) == ["basic", "advanced"]
+    assert apply(array, {1: "x", "medium--": None}) == ["basic", "advanced"]
+
+
+def test_array_slug_and_index_same_item_inserts_keep_key_order():
+    assert apply(["a", "b"], {"b^": "X", "1^^": ["Y", "Z"], "b^^": ["W"]}) == [
+        "a", "X", "Y", "Z", "W", "b",
+    ]
+
+
+def test_array_slug_and_index_smallest_truncation_wins():
+    assert apply(LETTERS, {"d/": None, "1/": None}) == ["a", "b"]
+    assert apply(LETTERS, {"3/": None, "b/": None}) == ["a", "b"]
+
+
+def test_array_slug_and_index_truncate_with_replace():
+    assert apply(LETTERS, {"c": "C", "2/": None}) == ["a", "b", "C"]
+
+
+def test_array_slug_and_index_bare_keys_last_wins():
+    assert apply(LETTERS, {"b": "slug", 1: "index"}) == ["a", "index", "c", "d", "e"]
+    assert apply(LETTERS, {1: "index", "b": "slug"}) == ["a", "slug", "c", "d", "e"]
+
+
+def test_array_slugs_resolve_against_before_merge_array():
+    ops = {"a--": None, "b^": "a", "a^": "z", "new--": None, "-^": "new", "c": "C"}
+    assert apply(["a", "b", "c"], ops) == ["z", "a", "b", "C", "new"]
+
+
+def test_array_variadic_slugs_resolve_against_previous_step():
+    assert merge(
+        {"k": ["a", "b"]},
+        {"k": {"a--": None, "-^": "c"}},
+        {"k": {"a": "A", "c": "C", "b^": "x"}},
+    ) == {"k": ["x", "b", "C"]}
+
+
+def test_array_slug_in_nested_array_item():
+    assert apply([["x", "y"], "z"], {0: {"y--": None, "x^": "w"}}) == [["w", "x"], "z"]
 
 
 def test_array_ops_after_truncation_ignored():
@@ -417,7 +571,7 @@ def test_merge_does_not_hold_input_references(arg_count):
 
 @pytest.mark.parametrize(
     "ops",
-    [{0: {"n": [1]}, "1^": {"n": [2]}, "-^^": [{"n": [3]}]}, {0: "x", "bad": 1}],
+    [{0: {"n": [1]}, "1^": {"n": [2]}, "-^^": [{"n": [3]}]}, {0: "x", "-1": 1}],
     ids=["array-ops", "value-error"],
 )
 def test_array_ops_do_not_leak(ops):
