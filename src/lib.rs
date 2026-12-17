@@ -104,10 +104,12 @@ fn merge_json_objects(a: &Value, b: &Value) -> Value {
                                 let combined = union_arrays(existing_arr, new_arr);
                                 base.insert(base_key, Value::Array(combined));
                             },
+                            (Value::Null, Value::Array(new_arr)) => {
+                                let combined = union_arrays(&[], new_arr);
+                                base.insert(base_key, Value::Array(combined));
+                            },
                             _ => {
-                                // Type conflict (or missing existing): last value wins.
-                                // Merge against null (like Replace) so nested modifiers apply
-                                // and earlier object keys are not deep-merged in.
+                                // Type conflict: last value wins; merge against null like Replace.
                                 let merged = merge_json_objects(&Value::Null, b_val);
                                 base.insert(base_key, merged);
                             }
@@ -468,6 +470,12 @@ mod tests {
         let merged = fold_merge(&[json!({"enabled_scopes+": ["hnp"]})]);
         assert_eq!(merged, json!({"enabled_scopes": ["hnp"]}));
         assert!(merged.get("enabled_scopes+").is_none());
+    }
+
+    #[test]
+    fn test_union_dedupes_first_array() {
+        let merged = fold_merge(&[json!({"a+": ["x", "x"]})]);
+        assert_eq!(merged, json!({"a": ["x"]}));
     }
 
     #[test]

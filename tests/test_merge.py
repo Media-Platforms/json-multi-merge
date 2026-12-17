@@ -88,6 +88,10 @@ def test_union_strips_suffix():
     assert merge({"enabled_scopes+": ["hnp"]}) == {"enabled_scopes": ["hnp"]}
 
 
+def test_union_dedupes_first_array():
+    assert merge({"a+": ["x", "x"]}) == {"a": ["x"]}
+
+
 def test_union_three_levels():
     assert merge(
         {"scopes+": ["hnp"]},
